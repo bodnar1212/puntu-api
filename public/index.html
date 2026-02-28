@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Domain Manager</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 2rem; background: #f5f5f5; }
+    .btn { padding: 0.6rem 1.2rem; border-radius: 6px; border: none; cursor: pointer; font-size: 1rem; }
+    .btn-primary { background: #2563eb; color: #fff; }
+    .btn-primary:hover { background: #1d4ed8; }
+    .btn-secondary { background: #e5e7eb; color: #374151; }
+    .btn-secondary:hover { background: #d1d5db; }
+    .btn-danger { background: #dc2626; color: #fff; }
+    .btn-danger:hover { background: #b91c1c; }
+
+    .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 1000; align-items: center; justify-content: center; padding: 1rem; }
+    .modal-overlay.open { display: flex; }
+    .modal { background: #fff; border-radius: 12px; max-width: 520px; width: 100%; max-height: 90vh; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.25); }
+    .modal-header { padding: 1rem 1.25rem; border-bottom: 1px solid #e5e7eb; display: flex; justify-content: space-between; align-items: center; }
+    .modal-header h2 { margin: 0; font-size: 1.25rem; }
+    .modal-close { background: none; border: none; font-size: 1.5rem; cursor: pointer; color: #6b7280; line-height: 1; padding: 0.25rem; }
+    .modal-close:hover { color: #111; }
+    .steps { display: flex; gap: 0.5rem; padding: 0.75rem 1.25rem; background: #f9fafb; border-bottom: 1px solid #e5e7eb; font-size: 0.875rem; }
+    .step { padding: 0.35rem 0.6rem; border-radius: 4px; color: #6b7280; cursor: pointer; user-select: none; }
+    .step:hover { background: #e5e7eb; color: #111; }
+    .step.active { background: #2563eb; color: #fff; cursor: default; }
+    .step.active:hover { background: #2563eb; color: #fff; }
+    .step.done { color: #059669; }
+    .step.disabled { cursor: not-allowed; opacity: 0.5; }
+    .step.disabled:hover { background: transparent; color: #6b7280; }
+    .modal-body { padding: 1.25rem; overflow-y: auto; flex: 1; }
+    .modal-footer { padding: 1rem 1.25rem; border-top: 1px solid #e5e7eb; display: flex; gap: 0.75rem; justify-content: flex-end; }
+    .form-group { margin-bottom: 1rem; }
+    .form-group label { display: block; margin-bottom: 0.35rem; font-weight: 500; font-size: 0.875rem; }
+    .form-group input, .form-group select { width: 100%; padding: 0.5rem 0.75rem; border: 1px solid #d1d5db; border-radius: 6px; font-size: 1rem; }
+    .error { color: #dc2626; font-size: 0.875rem; margin-top: 0.5rem; }
+    .error-help { font-size: 0.8rem; color: #6b7280; margin-top: 0.5rem; }
+    .error-help code { background: #f3f4f6; padding: 0.1rem 0.3rem; border-radius: 3px; }
+    .success { color: #059669; font-size: 0.875rem; margin-top: 0.5rem; }
+    .loading { opacity: 0.7; pointer-events: none; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+    th, td { padding: 0.5rem; text-align: left; border-bottom: 1px solid #e5e7eb; }
+    .avail-yes { color: #059669; }
+    .avail-no { color: #dc2626; }
+    .panel { background: #f9fafb; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
+    .text-muted { display: block; font-size: 0.75rem; color: #6b7280; margin-top: 0.25rem; }
+    .required { color: #dc2626; }
+  </style>
+</head>
+<body>
+  <h1>Domain Manager</h1>
+  <p>Buy and manage domains, connect DNS — all in one place.</p>
+  <button type="button" class="btn btn-primary" id="openModal">Add domain</button>
+
+  <div class="modal-overlay" id="modalOverlay">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="modalTitle">Domain</h2>
+        <button type="button" class="modal-close" id="modalClose" aria-label="Close">&times;</button>
+      </div>
+      <div class="steps" id="stepsContainer">
+        <span class="step" data-step="search" role="button" tabindex="0">Search</span>
+        <span class="step" data-step="buy" role="button" tabindex="0">Buy</span>
+        <span class="step" data-step="manage" role="button" tabindex="0">Manage</span>
+        <span class="step" data-step="dns" role="button" tabindex="0">DNS</span>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-footer" id="modalFooter"></div>
+    </div>
+  </div>
+
+  <script>
+(function () {
+  const API_BASE = window.location.pathname.replace(/\/[^/]*$/, '') + '/api';
+  const state = {
+    step: 'search',
+    domainName: '',
+    registryId: '.com',
+    checkResult: null,
+    domainInfo: null,
+    zoneId: '',
+    records: [],
+    error: '',
+    lastErrorCode: '',
+    lastSubresults: [],
+    lastDebugPayload: null,
+    loading: false
+  };
+
+  const overlay = document.getElementById('modalOverlay');
+  const bodyEl = document.getElementById('modalBody');
+  const footerEl = document.getElementById('modalFooter');
+  const stepsEl = document.querySelectorAll('.step');
+
+  document.getElementById('openModal').addEventListener('click', () => { state.step = 'search'; state.error = ''; state.lastErrorCode = ''; state.lastSubresults = []; state.lastDebugPayload = null; openModal(); render(); });
+  document.getElementById('modalClose').addEventListener('click', closeModal);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(); });
+
+  document.getElementById('stepsContainer').addEventListener('click', (e) => {
+    const stepEl = e.target.closest('.step');
+    if (!stepEl || stepEl.classList.contains('disabled')) return;
+    const step = stepEl.dataset.step;
+    if (step) setStep(step);
+  });
+  document.getElementById('stepsContainer').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const stepEl = e.target.closest('.step');
+    if (!stepEl || stepEl.classList.contains('disabled')) return;
+    e.preventDefault();
+    const step = stepEl.dataset.step;
+    if (step) setStep(step);
+  });
+
+  function openModal() { overlay.classList.add('open'); }
+  function closeModal() { overlay.classList.remove('open'); }
+
+  function setStep(step) { state.step = step; state.error = ''; state.lastErrorCode = ''; state.lastSubresults = []; state.lastDebugPayload = null; render(); }
+  function setError(msg) { state.error = msg; render(); }
+
+  async function api(path, options = {}) {
+    const url = API_BASE + path;
+    const res = await fetch(url, {
+      method: options.method || 'GET',
+      headers: { 'Content-Type': 'application/json', ...options.headers },
+      body: options.body ? JSON.stringify(options.body) : undefined
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || res.statusText);
+    return data;
+  }
+
+  function renderSteps() {
+    const order = ['search', 'buy', 'manage', 'dns'];
+    const i = order.indexOf(state.step);
+    const canGoToBuy = !!state.domainName;
+    stepsEl.forEach((el) => {
+      el.classList.remove('active', 'done', 'disabled');
+      const k = order.indexOf(el.dataset.step);
+      if (k === i) el.classList.add('active');
+      else if (k < i) el.classList.add('done');
+      if (el.dataset.step === 'buy' && !canGoToBuy) el.classList.add('disabled');
+      if (el.dataset.step === 'manage' && !canGoToBuy) el.classList.add('disabled');
+      if (el.dataset.step === 'dns' && !canGoToBuy) el.classList.add('disabled');
+    });
+  }
+
+  function render() {
+    renderSteps();
+    bodyEl.innerHTML = '';
+    footerEl.innerHTML = '';
+    if (state.loading) bodyEl.classList.add('loading');
+    else bodyEl.classList.remove('loading');
+
+    if (state.error) {
+      let errHtml = '<p class="error">' + escapeHtml(state.error) + '</p>';
+      if (state.error.toLowerCase().indexOf('object does not exist') !== -1) {
+        errHtml += '<p class="error error-help">This usually means the registry could not find a required object (e.g. billing/provider chain or contact). Ensure your CORE member has a billing setup and, if required, set <code>CORE_PROVIDER_CHAIN_SPEC</code> in the server environment. Check the CORE Control Panel for your provider chain and product configuration.</p>';
+      }
+      if (state.error.toLowerCase().indexOf('required parameter missing') !== -1) {
+        errHtml += '<p class="error error-help">The registry reported a missing parameter. Try: (1) Fill name, email, address, city, postal code, country. (2) Use a phone in +CC.NNNNNNNNNN format. (3) For this TLD, two nameservers may be required — set them in the form or set <code>CORE_DEFAULT_NS1</code> and <code>CORE_DEFAULT_NS2</code> in the server environment.</p>';
+        if (state.lastErrorCode) errHtml += '<p class="error error-help">CORE result code: ' + escapeHtml(state.lastErrorCode) + '</p>';
+      }
+      if (state.error.toLowerCase().indexOf('payload specification violation') !== -1) {
+        errHtml += '<p class="error error-help">The request did not match CORE payload rules (e.g. no newlines in values, period.unit must be <code>y</code> or <code>m</code>, registry.id with leading dot like <code>.com</code>, contact.id 3–16 chars). Check subresults below for details.</p>';
+        if (state.lastErrorCode) errHtml += '<p class="error error-help">CORE result code: ' + escapeHtml(state.lastErrorCode) + '</p>';
+        if (state.lastSubresults && state.lastSubresults.length) {
+          errHtml += '<p class="error error-help">Subresults: ';
+          state.lastSubresults.forEach(function (sr, i) {
+            if (sr.code) errHtml += ' #' + (i + 1) + ' code ' + escapeHtml(String(sr.code));
+            if (sr.msg) errHtml += ' — ' + escapeHtml(String(sr.msg));
+          });
+          errHtml += '</p>';
+        }
+        if (state.lastDebugPayload) {
+          var lines = [];
+          for (var k in state.lastDebugPayload) if (Object.prototype.hasOwnProperty.call(state.lastDebugPayload, k)) lines.push(escapeHtml(k) + ': ' + escapeHtml(String(state.lastDebugPayload[k])));
+          errHtml += '<p class="error error-help"><strong>Payload sent (CORE_DEBUG_REQUEST=1):</strong></p><pre class="error error-help" style="font-size:0.7rem;max-height:200px;overflow:auto;white-space:pre-wrap;word-break:break-all">' + lines.join('\n') + '</pre>';
+        } else {
+          errHtml += '<p class="error error-help">To see the exact payload sent, set <code>CORE_DEBUG_REQUEST=1</code> in the server environment and retry.</p>';
+        }
+        errHtml += '<p class="error error-help">If you use provider chain, try <code>CORE_SKIP_PROVIDER_CHAIN=1</code> to test without it (some eval setups do not require it).</p>';
+      }
+      bodyEl.appendChild(htmlToNode(errHtml));
+    }
+
+    switch (state.step) {
+      case 'search':
+        renderSearch();
+        break;
+      case 'buy':
+        renderBuy();
+        break;
+      case 'manage':
+        renderManage();
+        break;
+      case 'dns':
+        renderDns();
+        break;
+    }
+  }
+
+  function renderSearch() {
+    const div = document.createElement('div');
+    div.innerHTML = '<div class="form-group"><label>Domain name</label><input type="text" id="searchName" placeholder="example.com" value="' + escapeHtml(state.domainName) + '"></div>' +
+      '<div class="form-group"><label>TLD / registry</label><input type="text" id="searchTld" placeholder=".com, .net, .io, .info, …" value="' + escapeHtml(state.registryId) + '" list="tldSuggestions"><datalist id="tldSuggestions"><option value=".com"><option value=".net"><option value=".org"><option value=".io"><option value=".co"><option value=".info"><option value=".biz"><option value=".eu"></datalist><small class="text-muted">Any CORE-supported TLD; use the dot (e.g. .com)</small></div>' +
+      (state.checkResult ? '<div class="panel" id="checkResults"></div>' : '');
+    bodyEl.appendChild(div);
+    if (state.checkResult) {
+      const results = state.checkResult.data || {};
+      const list = [];
+      let n = 1;
+      function isAvailable(avail) {
+        if (avail === true || avail === 1) return true;
+        const s = typeof avail === 'string' ? avail.toLowerCase().trim() : '';
+        if (s === 'true' || s === '1' || s === 'yes') return true;
+        if (s === '0') return true;
+        return false;
+      }
+      function statusCell(avail, reason, isAvail, successNoAvail) {
+        const raw = avail !== undefined && avail !== null && avail !== '' ? String(avail) : '';
+        if (isAvail) return '<td class="avail-yes">Available' + (reason ? ' (' + escapeHtml(String(reason)) + ')' : '') + '</td>';
+        if (raw === '') return '<td class="' + (successNoAvail ? 'avail-yes">Available' : '">Unknown') + (reason ? ' (' + escapeHtml(String(reason)) + ')' : '') + '</td>';
+        return '<td class="avail-no">Taken' + (reason ? ' (' + escapeHtml(String(reason)) + ')' : '') + '</td>';
+      }
+      function getAvail(results, n) {
+        const a = results['domain.' + n + '.avail'] ?? results['domain.' + n + '.available'];
+        if (a !== undefined && a !== null && a !== '') return a;
+        const prefix = 'domain.' + n + '.';
+        for (const k in results) {
+          if (Object.prototype.hasOwnProperty.call(results, k) && k.toLowerCase().startsWith(prefix) && (k.toLowerCase().endsWith('avail') || k.toLowerCase().endsWith('available')))
+            return results[k];
+        }
+        return undefined;
+      }
+      var successNoAvail = !!state.checkResult.success;
+      function getDomainName(results, n) {
+        var v = results['domain.' + n + '.name'];
+        return Array.isArray(v) ? (v[0] ?? '') : (v ?? '');
+      }
+      while (getDomainName(results, n)) {
+        const name = getDomainName(results, n);
+        const avail = getAvail(results, n);
+        const reason = results['domain.' + n + '.reason'] || '';
+        const isAvail = isAvailable(avail);
+        list.push('<tr><td>' + escapeHtml(String(name)) + '</td>' + statusCell(avail, reason, isAvail, successNoAvail) + '</tr>');
+        n++;
+      }
+      if (list.length === 0 && ('domain.name' in results || 'domain.available' in results || 'domain.avail' in results || state.domainName)) {
+        const nameRaw = results['domain.name'] ?? state.domainName ?? '—';
+        const name = Array.isArray(nameRaw) ? (nameRaw[0] ?? state.domainName) : nameRaw;
+        const avail = results['domain.avail'] ?? results['domain.available'];
+        const reason = results['domain.reason'] || '';
+        const isAvail = isAvailable(avail);
+        list.push('<tr><td>' + escapeHtml(String(name)) + '</td>' + statusCell(avail, reason, isAvail, successNoAvail) + '</tr>');
+      }
+      if (list.length === 0 && state.domainName) {
+        const msg = state.checkResult.message || (state.checkResult.success ? 'Available' : 'Check failed');
+        list.push('<tr><td>' + escapeHtml(state.domainName) + '</td><td>' + escapeHtml(String(msg)) + '</td></tr>');
+      }
+      document.getElementById('checkResults').innerHTML = '<table><thead><tr><th>Domain</th><th>Status</th></tr></thead><tbody>' + list.join('') + '</tbody></table>';
+    }
+    footerEl.appendChild(button('Check availability', () => doCheck()));
+  }
+
+  async function doCheck() {
+    const name = document.getElementById('searchName').value.trim();
+    const tld = document.getElementById('searchTld').value.trim() || '.com';
+    if (!name) { setError('Enter a domain name'); return; }
+    state.registryId = tld;
+    state.domainName = name.includes('.') ? name : name + tld;
+    state.loading = true;
+    state.error = '';
+    render();
+    try {
+      state.checkResult = await api('/domain/check', { method: 'POST', body: { domains: [state.domainName], registryId: state.registryId } });
+      const data = state.checkResult.data || {};
+      const avail = data['domain.1.avail'] ?? data['domain.1.available'] ?? data['domain.avail'] ?? data['domain.available'];
+      const isAvail = (function(a) {
+        if (a === true || a === 1) return true;
+        const s = typeof a === 'string' ? a.toLowerCase().trim() : '';
+        return (s === 'true' || s === '1' || s === 'yes' || s === '0');
+      })(avail);
+      if (state.checkResult.success && isAvail) {
+        footerEl.innerHTML = '';
+        footerEl.appendChild(button('Back', () => setStep('search')));
+        footerEl.appendChild(button('Buy this domain', () => setStep('buy'), 'btn-primary'));
+      } else {
+        footerEl.appendChild(button('Check again', () => doCheck()));
+      }
+    } catch (e) {
+      state.error = e.message;
+      footerEl.appendChild(button('Retry', () => doCheck()));
+    } finally {
+      state.loading = false;
+      render();
+    }
+  }
+
+  function renderBuy() {
+    const div = document.createElement('div');
+    div.innerHTML = '<p class="panel"><strong>' + escapeHtml(state.domainName) + '</strong></p>' +
+      '<div class="form-group"><label>Registrant name <span class="required">*</span></label><input type="text" id="cName" placeholder="John Doe" required></div>' +
+      '<div class="form-group"><label>Organization</label><input type="text" id="cOrg" placeholder="Acme Inc"></div>' +
+      '<div class="form-group"><label>Email <span class="required">*</span></label><input type="email" id="cEmail" placeholder="john@example.com" required></div>' +
+      '<div class="form-group"><label>Phone</label><input type="tel" id="cPhone" placeholder="+1.5551234567"></div>' +
+      '<div class="form-group"><label>Address <span class="required">*</span></label><input type="text" id="cStreet" placeholder="123 Main St"></div>' +
+      '<div class="form-group"><label>City <span class="required">*</span></label><input type="text" id="cCity" placeholder="New York"></div>' +
+      '<div class="form-group"><label>State / Province</label><input type="text" id="cState" placeholder="NY"></div>' +
+      '<div class="form-group"><label>Postal code <span class="required">*</span></label><input type="text" id="cPostal" placeholder="10001"></div>' +
+      '<div class="form-group"><label>Country code <span class="required">*</span></label><input type="text" id="cCountry" placeholder="US" maxlength="2" value="US"></div>' +
+      '<div class="form-group"><label>Registration period</label><select id="period"><option value="1">1 year</option><option value="2">2 years</option></select></div>' +
+      '<div class="form-group"><label>Nameserver 1</label><input type="text" id="ns1" placeholder="ns1.example.com (required by some TLDs)"></div>' +
+      '<div class="form-group"><label>Nameserver 2</label><input type="text" id="ns2" placeholder="ns2.example.com (required by some TLDs)"></div>';
+    bodyEl.appendChild(div);
+    footerEl.appendChild(button('Back', () => setStep('search')));
+    footerEl.appendChild(button('Purchase', () => doPurchase(), 'btn-primary'));
+  }
+
+  async function doPurchase() {
+    const contact = {
+      name: document.getElementById('cName').value.trim(),
+      organization: document.getElementById('cOrg').value.trim(),
+      email: document.getElementById('cEmail').value.trim(),
+      phone: document.getElementById('cPhone').value.trim(),
+      address: document.getElementById('cStreet').value.trim(),
+      city: document.getElementById('cCity').value.trim(),
+      state: document.getElementById('cState').value.trim(),
+      postalcode: document.getElementById('cPostal').value.trim(),
+      countrycode: document.getElementById('cCountry').value.trim().toUpperCase() || 'US'
+    };
+    if (!contact.name || !contact.email) { setError('Name and email are required'); return; }
+    state.loading = true;
+    state.error = '';
+    render();
+    try {
+      const contactRes = await api('/contact/create', { method: 'POST', body: { registryId: state.registryId, contact } });
+      state.lastErrorCode = contactRes.code || '';
+      let contactId = contactRes.contactId;
+      if (!contactRes.success) {
+        state.error = contactRes.message || 'Contact create failed';
+        state.loading = false;
+        render();
+        return;
+      }
+      contactId = contactRes.contactId || 'contact-' + Date.now();
+      const periodValue = parseInt(document.getElementById('period').value, 10) || 1;
+      const ns1 = document.getElementById('ns1').value.trim();
+      const ns2 = document.getElementById('ns2').value.trim();
+      const createRes = await api('/domain/create', {
+        method: 'POST',
+        body: {
+          domainName: state.domainName,
+          registryId: state.registryId,
+          periodValue,
+          periodUnit: 'y',
+          contact: { ...contact, id: contactId },
+          ns1: ns1 || undefined,
+          ns2: ns2 || undefined
+        }
+      });
+      if (createRes.success) {
+        state.domainInfo = createRes.data;
+        state.zoneId = (createRes.data['zone.id'] || state.domainName.replace(/\./g, '-') + '-zone');
+        setStep('manage');
+        state.error = '';
+        state.lastErrorCode = '';
+        state.lastSubresults = []; state.lastDebugPayload = null;
+        state.success = 'Domain created successfully. You can now manage it or configure DNS.';
+      } else {
+        state.error = createRes.message || 'Domain create failed';
+        state.lastErrorCode = createRes.code || '';
+        state.lastSubresults = createRes.subresults || [];
+        state.lastDebugPayload = createRes.debugRequestPayload || null;
+      }
+    } catch (e) {
+      state.error = e.message;
+      state.lastErrorCode = '';
+    } finally {
+      state.loading = false;
+      render();
+    }
+  }
+
+  function renderManage() {
+    const div = document.createElement('div');
+    div.innerHTML = '<p class="panel"><strong>' + escapeHtml(state.domainName) + '</strong></p>';
+    if (state.domainInfo) {
+      const d = state.domainInfo;
+      div.innerHTML += '<p><small>Status: ' + escapeHtml(d['domain.status'] || '—') + '</small></p>';
+      if (d['domain.expiration.date']) div.innerHTML += '<p><small>Expires: ' + escapeHtml(d['domain.expiration.date']) + '</small></p>';
+    }
+    bodyEl.appendChild(div);
+    footerEl.appendChild(button('Back', () => setStep('buy')));
+    footerEl.appendChild(button('Refresh domain info', () => doInquire()));
+    footerEl.appendChild(button('Configure DNS', () => setStep('dns'), 'btn-primary'));
+    footerEl.appendChild(button('Renew', () => doRenew(), 'btn-secondary'));
+    footerEl.appendChild(button('Delete domain', () => doDelete(), 'btn-danger'));
+  }
+
+  async function doInquire() {
+    state.loading = true;
+    state.error = '';
+    render();
+    try {
+      const res = await api('/domain/inquire?name=' + encodeURIComponent(state.domainName) + '&registryId=' + encodeURIComponent(state.registryId));
+      if (res.success) state.domainInfo = res.data;
+      else state.error = res.message;
+    } catch (e) {
+      state.error = e.message;
+    } finally {
+      state.loading = false;
+      render();
+    }
+  }
+
+  async function doRenew() {
+    if (!confirm('Renew ' + state.domainName + ' for 1 year?')) return;
+    state.loading = true;
+    state.error = '';
+    render();
+    try {
+      const res = await api('/domain/renew', { method: 'POST', body: { domainName: state.domainName, registryId: state.registryId, periodValue: 1 } });
+      if (res.success) { state.domainInfo = res.data; state.error = ''; state.success = 'Domain renewed.'; } else state.error = res.message;
+    } catch (e) {
+      state.error = e.message;
+    } finally {
+      state.loading = false;
+      render();
+    }
+  }
+
+  async function doDelete() {
+    if (!confirm('Permanently delete ' + state.domainName + '? This may be irreversible.')) return;
+    state.loading = true;
+    state.error = '';
+    render();
+    try {
+      const res = await api('/domain/delete', { method: 'POST', body: { domainName: state.domainName, registryId: state.registryId } });
+      if (res.success) { closeModal(); return; }
+      state.error = res.message;
+    } catch (e) {
+      state.error = e.message;
+    } finally {
+      state.loading = false;
+      render();
+    }
+  }
+
+  function renderDns() {
+    const div = document.createElement('div');
+    div.innerHTML = '<p class="panel"><strong>DNS records</strong> for ' + escapeHtml(state.domainName) + '</p>';
+    if (!state.zoneId) state.zoneId = state.domainName.replace(/\./g, '-') + '-zone';
+    div.innerHTML += '<div class="form-group"><label>Zone ID</label><input type="text" id="zoneId" value="' + escapeHtml(state.zoneId) + '"></div>';
+    div.innerHTML += '<div id="recordsList"></div>';
+    div.innerHTML += '<div class="form-group"><label>Add record (e.g. <code>www IN A 1.2.3.4</code> or <code>@ IN A 1.2.3.4</code>)</label><input type="text" id="newRecord" placeholder="www IN A 1.2.3.4"></div>';
+    bodyEl.appendChild(div);
+    const listEl = document.getElementById('recordsList');
+    if (state.records.length) {
+      const table = '<table><thead><tr><th>Type</th><th>Name</th><th>Value</th><th></th></tr></thead><tbody>' +
+        state.records.map((r, i) => '<tr><td>' + escapeHtml(r.type) + '</td><td>' + escapeHtml(r.name) + '</td><td>' + escapeHtml(r.value) + '</td><td><button type="button" class="btn btn-secondary del-record" data-i="' + i + '">Remove</button></td></tr>').join('') +
+        '</tbody></table>';
+      listEl.innerHTML = table;
+      listEl.querySelectorAll('.del-record').forEach(btn => btn.addEventListener('click', () => { state.records.splice(parseInt(btn.dataset.i, 10), 1); render(); }));
+    } else {
+      listEl.innerHTML = '<p><small>No records loaded. Click "Load records" to fetch from zone.</small></p>';
+    }
+    footerEl.appendChild(button('Back', () => setStep('manage')));
+    footerEl.appendChild(button('Load records', () => doZoneInquire()));
+    footerEl.appendChild(button('Add record', () => addRecord()));
+    footerEl.appendChild(button('Save records', () => doZoneModify(), 'btn-primary'));
+  }
+
+  function addRecord() {
+    const raw = document.getElementById('newRecord').value.trim();
+    if (!raw) return;
+    const parts = raw.split(/\s+/);
+    if (parts.length >= 4) {
+      state.records.push({ name: parts[0], type: parts[2], value: parts.slice(3).join(' ') });
+      document.getElementById('newRecord').value = '';
+      render();
+    } else {
+      state.error = 'Use format: name IN TYPE value (e.g. www IN A 1.2.3.4)';
+      render();
+    }
+  }
+
+  async function doZoneInquire() {
+    state.zoneId = document.getElementById('zoneId').value.trim() || state.zoneId;
+    state.loading = true;
+    state.error = '';
+    render();
+    try {
+      const res = await api('/zone/inquire?zoneId=' + encodeURIComponent(state.zoneId));
+      if (res.success && res.data) {
+        const data = res.data;
+        state.records = [];
+        for (let n = 1; ; n++) {
+          const rr = data['received.rr.' + n] || data['provider.1.rr.' + n] || data['rr.' + n];
+          if (!rr) break;
+          const parts = String(rr).split(/\s+/);
+          if (parts.length >= 4) state.records.push({ name: parts[0], type: parts[2], value: parts.slice(3).join(' ') });
+        }
+      } else {
+        state.error = res.message || 'Zone not found or no records. You can add records below and save.';
+      }
+    } catch (e) {
+      state.error = e.message;
+    } finally {
+      state.loading = false;
+      render();
+    }
+  }
+
+  async function doZoneModify() {
+    state.zoneId = document.getElementById('zoneId').value.trim() || state.zoneId;
+    const records = state.records.map(r => (r.name || '@') + ' IN ' + r.type + ' ' + r.value);
+    state.loading = true;
+    state.error = '';
+    render();
+    try {
+      const res = await api('/zone/modify', { method: 'POST', body: { zoneId: state.zoneId, records } });
+      if (res.success) state.error = ''; else state.error = res.message;
+    } catch (e) {
+      state.error = e.message;
+    } finally {
+      state.loading = false;
+      render();
+    }
+  }
+
+  function button(text, onClick, cls) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn ' + (cls || 'btn-secondary');
+    b.textContent = text;
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  function htmlToNode(html) {
+    const t = document.createElement('template');
+    t.innerHTML = html;
+    return t.content.cloneNode(true);
+  }
+
+  function escapeHtml(s) {
+    if (s == null) return '';
+    const div = document.createElement('div');
+    div.textContent = s;
+    return div.innerHTML;
+  }
+})();
+  </script>
+</body>
+</html>

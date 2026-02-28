@@ -1,0 +1,16 @@
+services:
+  app:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./src:/app/src
+      - ./public:/app/public
+    environment:
+      - CORE_MEMBER_ID=${CORE_MEMBER_ID:-CORE-703}
+      - CORE_ATP=728917
+      - CORE_CLIENT_NAME=${CORE_CLIENT_NAME:-puntu-api}
+      - CORE_PRODUCTION=${CORE_PRODUCTION:-false}
+      - CORE_DEBUG_REQUEST=${CORE_DEBUG_REQUEST:-0}
+      - CORE_SKIP_PROVIDER_CHAIN=${CORE_SKIP_PROVIDER_CHAIN:-0}
+    command: php -S 0.0.0.0:8000 -t /app/public /app/public/router.php
